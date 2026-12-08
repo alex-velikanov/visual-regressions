@@ -88,7 +88,7 @@ node -e "const p=new Set(require('./private.json')); const f=require('./changed.
 : > raw_report.txt
 n=0
 for f in judge.tmp/files_*; do
-  [ -e "$f" ] || continue          # nothing to judge: every changed page is behind a login the judge may not see
+  [ -s "$f" ] || continue          # empty batch (every changed page is behind a login): split still writes the file
   n=$((n+1))
   list=$(paste -sd' ' "$f")
   "$JUDGE" "Read $RUBRIC. For each of these files: $list -- compare \
