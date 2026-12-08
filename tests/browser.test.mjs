@@ -18,7 +18,7 @@ const site = await startSite();
 // ---- helpers
 function workdir(pages) {
   const d = fs.mkdtempSync(path.join(ROOT, 'w-'));
-  for (const f of ['vr.sh', 'filter.mjs', 'config.mjs', 'links.mjs', 'browser.mjs', 'shoot.mjs', 'discover.mjs', 'auth.mjs', 'login.mjs', 'steps.mjs', 'paths.mjs', 'report.py', 'html_report.py', 'rubric.md']) {
+  for (const f of ['vr.sh', 'judge-adapter.sh', 'filter.mjs', 'config.mjs', 'links.mjs', 'browser.mjs', 'shoot.mjs', 'discover.mjs', 'auth.mjs', 'login.mjs', 'steps.mjs', 'paths.mjs', 'report.py', 'html_report.py', 'rubric.md']) {
     if (fs.existsSync(path.join(VR, f))) fs.copyFileSync(path.join(VR, f), path.join(d, f));
   }
   fs.mkdirSync(path.join(d, 'bin'));
@@ -166,7 +166,7 @@ test('discover: DISCOVER_MAX stops the crawl and says so', async () => {
 test('vr.sh: record, an unchanged compare, then a broken page fails the gate', async () => {
   await site.setMode('normal');
   const d = workdir({ ...ONE, pages: ['/shop'] });
-  const vr = (args, env = {}) => run('bash', ['vr.sh', ...args], d, { PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, CLAUDE_STUB_LOG: path.join(d, 'claude.log'), CLAUDE_STUB_OUT: path.join(d, 'claude.out'), ...env });
+  const vr = (args, env = {}) => run('bash', ['vr.sh', ...args], d, { VR_JUDGE: 'claude', PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, CLAUDE_STUB_LOG: path.join(d, 'claude.log'), CLAUDE_STUB_OUT: path.join(d, 'claude.out'), ...env });
   let r = await vr(['--record', site.main]);
   assert.equal(r.code, 0, r.stderr + r.stdout);
   assert.deepEqual(files(d, 'baseline'), ['desktop__shop__0.png']);
@@ -188,7 +188,7 @@ test('vr.sh: record, an unchanged compare, then a broken page fails the gate', a
 });
 test('vr.sh: a page that errors stops the compare run and leaves the baseline alone', async () => {
   const d = workdir({ ...ONE, pages: ['/shop'] });
-  const vr = args => run('bash', ['vr.sh', ...args], d, { PATH: `${path.join(d, 'bin')}:${process.env.PATH}` });
+  const vr = args => run('bash', ['vr.sh', ...args], d, { VR_JUDGE: 'claude', PATH: `${path.join(d, 'bin')}:${process.env.PATH}` });
   assert.equal((await vr(['--record', site.main])).code, 0);
   fs.writeFileSync(path.join(d, 'pages.json'), JSON.stringify({ ...ONE, pages: ['/boom'] }));
   const r = await vr([site.main]);
@@ -207,7 +207,7 @@ const AUTH = { customer: { loginUrl: '/login', fields: { '#email': '$USER', '#pa
 NO_JUDGE.customer = { ...AUTH.customer, judge: false };
 const authPages = (extra = {}, profile = AUTH) => ({ ...ONE, auth: profile, pages: [{ path: '/account', auth: 'customer', ...extra }] });
 const CREDS = { VR_CUSTOMER_USER: site.user.email, VR_CUSTOMER_PASSWORD: site.user.password };
-const vrIn = (d, args, env = {}) => run('bash', ['vr.sh', ...args], d, { PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, CLAUDE_STUB_LOG: path.join(d, 'claude.log'), CLAUDE_STUB_OUT: path.join(d, 'claude.out'), ...env });
+const vrIn = (d, args, env = {}) => run('bash', ['vr.sh', ...args], d, { VR_JUDGE: 'claude', PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, CLAUDE_STUB_LOG: path.join(d, 'claude.log'), CLAUDE_STUB_OUT: path.join(d, 'claude.out'), ...env });
 const session = d => path.join(d, '.auth', 'customer.json');
 const loggedInWorkdir = async (pages = authPages()) => {
   const d = workdir(pages);

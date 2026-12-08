@@ -1,0 +1,7 @@
+# tests/site/server.mjs logs in with a fixed fake password so the browser tests run offline; it is
+# not a credential. Keep the exception narrow.
+[extend]
+useDefault = true
+
+[allowlist]
+paths = ['''tests/site/server\.mjs''']
