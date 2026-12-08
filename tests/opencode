@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Test stand-in for `opencode run`: checks the adapter's isolation setup in the working directory it was
+# given, logs its arguments and cwd to $OPENCODE_STUB_LOG, and prints $OPENCODE_STUB_OUT as the NDJSON
+# text event the real CLI emits.
+set -euo pipefail
+printf '%s\n' "$@" >> "$OPENCODE_STUB_LOG"
+pwd >> "$OPENCODE_STUB_LOG"
+python3 - "$PWD" "$OPENCODE_STUB_LOG" <<'PY'
+import json, os, sys
+cwd, log = sys.argv[1], sys.argv[2]
+with open(os.path.join(cwd, "opencode.json"), encoding="utf-8") as handle:
+    rules = json.load(handle).get("permissions", [])
+assert any(r.get("action") == "*" and r.get("effect") == "deny" for r in rules), rules
+assert any(r.get("action") == "read" and r.get("effect") == "allow" for r in rules), rules
+for name in ("baseline", "current"):
+    assert os.path.isdir(os.path.join(cwd, name)), name
+with open(log, "a", encoding="utf-8") as handle:
+    handle.write("config ok\n")
+PY
+python3 - "$OPENCODE_STUB_OUT" <<'PY'
+import json, sys
+print(json.dumps({"type": "text", "part": {"text": open(sys.argv[1], encoding="utf-8").read()}}))
+PY

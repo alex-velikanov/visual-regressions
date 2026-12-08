@@ -8,6 +8,7 @@
 # which defaults to the folder this script is in, so a project that keeps the two together needs to set nothing.
 set -e
 TOOL="$(cd "$(dirname "$0")" && pwd)"
+JUDGE="$TOOL/judge-adapter.sh"
 DATA="${VR_DATA:-$TOOL}"
 if [ ! -d "$DATA" ]; then
   echo "VR_DATA is not a folder: $DATA" >&2
@@ -77,7 +78,8 @@ fi
 
 # Pass 1: the judge gets a few screenshot pairs per call (VR_BATCH, default 6), because on long lists it has been seen
 # to skim past obviously broken pages. Pages behind a login stay out of the list only when their profile says "judge": false. --tools Read leaves the judge no tool but Read (--allowedTools would only pre-approve
-# it), so text inside a screenshot cannot make it run anything. VR_MODEL pins the model.
+# it), so text inside a screenshot cannot make it run anything. judge-adapter.sh isolates the OpenCode path the
+# same way (a read-only permission config on a private server). VR_JUDGE picks the tool, VR_MODEL the model.
 # The rubric is the project's own if it has one in its data folder, else the tool's.
 if [ -f rubric.md ]; then RUBRIC=rubric.md; else RUBRIC="$TOOL/rubric.md"; fi
 BATCH=${VR_BATCH:-6}
@@ -89,13 +91,13 @@ for f in judge.tmp/files_*; do
   [ -e "$f" ] || continue          # nothing to judge: every changed page is behind a login the judge may not see
   n=$((n+1))
   list=$(paste -sd' ' "$f")
-  claude -p "Read $RUBRIC. For each of these files: $list -- compare \
+  "$JUDGE" "Read $RUBRIC. For each of these files: $list -- compare \
 baseline/<file> against current/<file> and apply the rubric. Print ONLY a \
 JSON array as [{file, verdict, severity, seen, findings}] to stdout — no prose, \
 no markdown fences. seen is one short sentence saying what the current page \
 shows; write it before you decide the severity. A file present in only one of \
 the two folders means a page or section was added or removed: report it." \
-    --tools Read ${VR_MODEL:+--model "$VR_MODEL"} > "raw_report.$n.txt"
+    > "raw_report.$n.txt"
   { echo "--- batch $n: $list"; cat "raw_report.$n.txt"; } >> raw_report.txt
 done
 rm -rf judge.tmp
@@ -112,11 +114,11 @@ fi
 n=0
 for file in $(python3 "$TOOL/report.py" suspects); do
   n=$((n+1))
-  claude -p "Read $RUBRIC. Compare baseline/$file against current/$file and apply the rubric. \
+  "$JUDGE" "Read $RUBRIC. Compare baseline/$file against current/$file and apply the rubric. \
 Look at both images closely; this is an independent second look. Print ONLY a JSON array with one object \
 [{file, verdict, severity, seen, findings}] — no prose, no markdown fences. seen is one short sentence \
 saying what the current page shows." \
-    --tools Read ${VR_MODEL:+--model "$VR_MODEL"} > "recheck.$n.txt"
+    > "recheck.$n.txt"
 done
 
 # Final report: the blank-page guard and warnings (see report.py) are applied here. Exit 1 at severity 3 or above.

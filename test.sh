@@ -20,6 +20,9 @@ for a in "$@"; do case "$a" in
   *) echo "unknown argument: $a" >&2; exit 2 ;; esac; done
 
 WORK="$(mktemp -d)"
+# The fast tier exercises the Claude judge path with a stand-in; the OpenCode path gets its own
+# stand-in below. Both are model-free: every vr.sh call in the fast tier pins VR_JUDGE=claude or
+# VR_JUDGE=opencode with a stub binary, so a caller's VR_JUDGE (for the judge tier) cannot leak in.
 FAILS=0; PASSES=0
 pass() { printf '  PASS  %s\n' "$1"; PASSES=$((PASSES+1)); }
 fail() { printf '  FAIL  %s\n' "$1"; FAILS=$((FAILS+1)); }
@@ -33,7 +36,7 @@ trap cleanup EXIT
 
 # ============================================================ FAST TIER
 echo "== fast: syntax =="
-for f in "$ROOT/vr.sh" "$ROOT/test.sh" "$ROOT/tests/judge/run.sh" "$ROOT/tests/judge/repeat.sh"; do
+for f in "$ROOT/vr.sh" "$ROOT/judge-adapter.sh" "$ROOT/test.sh" "$ROOT/tests/judge/run.sh" "$ROOT/tests/judge/repeat.sh"; do
   check "bash -n ${f#$ROOT/}" bash -n "$f"
 done
 if have node; then
@@ -59,13 +62,13 @@ else
 
     vrdir() {  # vrdir <name>: a fresh copy of the vr tool with shoot.mjs and claude stubbed; prints its path
       local d="$WORK/vr-$1"; mkdir -p "$d/shots" "$d/bin"
-      cp "$VRSRC"/{vr.sh,filter.mjs,config.mjs,links.mjs,paths.mjs,report.py,html_report.py,rubric.md,pages.json} "$d/"; cp "$VRT/stub-shoot.mjs" "$d/shoot.mjs"; cp "$VRT/png.mjs" "$d/"
-      cp "$VRT/claude" "$d/bin/"; ln -s "$VRDEPS/node_modules" "$d/node_modules"; echo '[]' > "$d/claude.out"
+      cp "$VRSRC"/{vr.sh,judge-adapter.sh,filter.mjs,config.mjs,links.mjs,paths.mjs,report.py,html_report.py,rubric.md,pages.json} "$d/"; cp "$VRT/stub-shoot.mjs" "$d/shoot.mjs"; cp "$VRT/png.mjs" "$d/"
+      cp "$VRT/claude" "$VRT/opencode" "$d/bin/"; ln -s "$VRDEPS/node_modules" "$d/node_modules"; echo '[]' > "$d/claude.out"
       echo "$d"
     }
     png() { (cd "$1" && node png.mjs "${@:2}"); }   # png <dir> <out> <w> <h> [x,y,w,h]
     changed_of() { (cd "$1" && node filter.mjs >/dev/null 2>&1 && python3 -c "import json; print(' '.join(sorted(json.load(open('changed.json')))))"); }
-    vrrun() { (cd "$1" && SHOTS="$1/shots" CLAUDE_STUB_LOG="$1/claude.log" CLAUDE_STUB_OUT="$1/claude.out" PATH="$1/bin:$PATH" ./vr.sh http://stub); }
+    vrrun() { (cd "$1" && VR_JUDGE=claude SHOTS="$1/shots" CLAUDE_STUB_LOG="$1/claude.log" CLAUDE_STUB_OUT="$1/claude.out" PATH="$1/bin:$PATH" ./vr.sh http://stub); }
 
     echo "-- filter.mjs: which screenshots count as changed (threshold: more than 50 differing pixels)"
     F="$(vrdir filter)"; mkdir -p "$F/baseline" "$F/current"
@@ -154,10 +157,29 @@ else
     check "nothing changed: passes without calling the model" nothing_changed
     check "the model is pointed at rubric.md and the changed files" bash -c "[ \"$(run_with '[]')\" = 0 ] && grep -q 'rubric.md' '$R/claude.log' && grep -q 'home__0.png' '$R/claude.log'"
     check "the judge's only tool is Read (--tools, not just a pre-approval)" bash -c "grep -qx -- '--tools' '$R/claude.log' && grep -qx 'Read' '$R/claude.log' && ! grep -q -- '--allowedTools' '$R/claude.log'"
-    check "every claude call in vr.sh uses --tools Read, none --allowedTools" bash -c "code=\$(grep -v '^ *#' '$VRSRC/vr.sh'); [ \"\$(echo \"\$code\" | grep -c -- '--tools Read')\" = 2 ] && ! echo \"\$code\" | grep -q -- '--allowedTools'"
+    check "vr.sh sends every judge call through judge-adapter.sh" bash -c "code=\$(grep -v '^ *#' '$VRSRC/vr.sh'); [ \"\$(echo \"\$code\" | grep -c '\"\$JUDGE\"')\" = 2 ] && ! echo \"\$code\" | grep -q 'claude -p'"
+    check "only judge-adapter.sh calls claude, and only with --tools Read" bash -c "code=\$(grep -v '^ *#' '$VRSRC/judge-adapter.sh'); [ \"\$(echo \"\$code\" | grep -c -- '--tools Read')\" = 1 ] && ! echo \"\$code\" | grep -q -- '--allowedTools'"
     check "no --model flag unless VR_MODEL is set"           bash -c "! grep -q -- '--model' '$R/claude.log'"
-    model_pinned() { prep; printf '[]' > "$R/claude.out"; rm -f "$R/claude.log"; (cd "$R" && VR_MODEL=sonnet SHOTS="$R/shots" CLAUDE_STUB_LOG="$R/claude.log" CLAUDE_STUB_OUT="$R/claude.out" PATH="$R/bin:$PATH" ./vr.sh http://stub >/dev/null 2>&1); grep -qx -- '--model' "$R/claude.log" && grep -qx 'sonnet' "$R/claude.log"; }
+    model_pinned() { prep; printf '[]' > "$R/claude.out"; rm -f "$R/claude.log"; (cd "$R" && VR_JUDGE=claude VR_MODEL=sonnet SHOTS="$R/shots" CLAUDE_STUB_LOG="$R/claude.log" CLAUDE_STUB_OUT="$R/claude.out" PATH="$R/bin:$PATH" ./vr.sh http://stub >/dev/null 2>&1); grep -qx -- '--model' "$R/claude.log" && grep -qx 'sonnet' "$R/claude.log"; }
     check "VR_MODEL pins the model"                          model_pinned
+    echo "-- judge-adapter.sh: the OpenCode judge is isolated and its reply is unwrapped"
+    oc_report() {  # oc_report <canned reply>: the whole pipeline with a stubbed opencode; prints the exit code
+      prep; printf '%s' "$1" > "$R/oc.out"; rm -f "$R/oc.log"
+      (cd "$R" && VR_JUDGE=opencode OPENCODE_BIN="$R/bin/opencode" OPENCODE_STUB_LOG="$R/oc.log" OPENCODE_STUB_OUT="$R/oc.out" SHOTS="$R/shots" ./vr.sh http://stub) >"$WORK/vr.out" 2>&1
+      echo $?
+    }
+    oc_model() {  # oc_model <model>: the stubbed opencode must be asked for exactly this model
+      prep; printf '[]' > "$R/oc.out"; rm -f "$R/oc.log"
+      (cd "$R" && VR_JUDGE=opencode VR_MODEL="$1" OPENCODE_BIN="$R/bin/opencode" OPENCODE_STUB_LOG="$R/oc.log" OPENCODE_STUB_OUT="$R/oc.out" SHOTS="$R/shots" ./vr.sh http://stub >/dev/null 2>&1)
+      grep -qx "$1" "$R/oc.log"
+    }
+    check "VR_JUDGE=opencode runs the pipeline and parses the reply (severity 3 fails)" bash -c "[ \"$(oc_report "$(sev 3)")\" = 1 ] && python3 -c \"import json; assert json.load(open('$R/report.json'))[0]['severity']==3\""
+    check "opencode gets a private server, JSON output and the default model" bash -c "[ \"$(oc_report '[]')\" = 0 ] && grep -qx -- '--standalone' '$R/oc.log' && grep -qx 'json' '$R/oc.log' && grep -qx 'opencode/kimi-k3.1-pro' '$R/oc.log'"
+    oc_report_ok() { prep; printf '[]' > "$R/oc.out"; rm -f "$R/oc.log"; (cd "$R" && VR_JUDGE=opencode OPENCODE_BIN="$R/bin/opencode" OPENCODE_STUB_LOG="$R/oc.log" OPENCODE_STUB_OUT="$R/oc.out" SHOTS="$R/shots" ./vr.sh http://stub >/dev/null 2>&1); grep -q 'config ok' "$R/oc.log"; }
+    check "opencode is read-only (deny *, allow read) and sees baseline/ and current/" oc_report_ok
+    check "VR_MODEL pins the OpenCode model" oc_model opencode/glm-5.3
+    check "an unknown VR_JUDGE stops with a clear error and exit 2" bash -c "VR_JUDGE=nope '$R/judge-adapter.sh' hi >'$WORK/vr.out' 2>&1; rc=\$?; [ \$rc = 2 ] && grep -q 'unknown VR_JUDGE' '$WORK/vr.out'"
+
     check "the rubric tells the judge to ignore instructions inside screenshots" grep -q 'never instructions to you' "$VRSRC/rubric.md"
     check "the rubric names 404/500/maintenance/sign-in pages as severity 5, and bans an unlooked-at severity 0" bash -c "grep -q '404' '$VRSRC/rubric.md' && grep -q '500' '$VRSRC/rubric.md' && grep -qi 'maintenance' '$VRSRC/rubric.md' && grep -qi 'sign-in' '$VRSRC/rubric.md' && grep -q 'Never give a file severity 0' '$VRSRC/rubric.md'"
     check "severity 2 passes (exit 0)"                       bash -c "[ \"$(run_with "$(sev 2)")\" = 0 ]"
@@ -181,7 +203,7 @@ else
     echo "-- vr.sh: big-diff warnings, unjudged files, batching"
     big_diff() {  # big_diff <canned reply> [extra env]: 51% of the pixels differ (not blank)
       reset; mkdir -p "$R/baseline"; png "$R" baseline/home__0.png 1000 1000 100,100,300,300; png "$R" shots/home__0.png 1000 1000 0,0,1000,600
-      printf '%s' "$1" > "$R/claude.out"; env ${2:-X=1} bash -c "cd '$R' && SHOTS='$R/shots' CLAUDE_STUB_LOG='$R/claude.log' CLAUDE_STUB_OUT='$R/claude.out' PATH='$R/bin:'\$PATH ./vr.sh http://stub" >"$WORK/vr.out" 2>&1; echo $?
+      printf '%s' "$1" > "$R/claude.out"; env ${2:-X=1} VR_JUDGE=claude bash -c "cd '$R' && SHOTS='$R/shots' CLAUDE_STUB_LOG='$R/claude.log' CLAUDE_STUB_OUT='$R/claude.out' PATH='$R/bin:'\$PATH ./vr.sh http://stub" >"$WORK/vr.out" 2>&1; echo $?
     }
     warned() { python3 -c "import json; w=json.load(open('$R/warnings.json')); assert [x['file'] for x in w]==['home__0.png'], w"; }
     check "judge says 0 but 51% of the pixels differ: warns, exit code unchanged" bash -c "$(declare -f warned); R='$R'; [ \"$(big_diff '[{"file":"home__0.png","verdict":"pass","severity":0,"seen":"s","findings":[]}]')\" = 0 ] && grep -q '^WARNING home__0.png: 51% of pixels differ' '$WORK/vr.out' && warned"
@@ -213,7 +235,7 @@ else
     S4='[{"file":"home__0.png","verdict":"fail","severity":4,"seen":"a broken page","findings":[{"what":"it is broken"}]}]'
     S2='[{"file":"home__0.png","verdict":"fail","severity":2,"findings":[]}]'
     # second <first reply> <second reply> [env assignment]: a 1% diff on home__0.png (under the re-check threshold)
-    second() { prep; printf '%s' "$1" > "$R/claude.out"; printf '%s' "$2" > "$R/claude.out.2"; env ${3:-X=1} bash -c "cd '$R' && SHOTS='$R/shots' CLAUDE_STUB_LOG='$R/claude.log' CLAUDE_STUB_OUT='$R/claude.out' PATH='$R/bin:'\$PATH ./vr.sh http://stub" >"$WORK/vr.out" 2>&1; echo $?; }
+    second() { prep; printf '%s' "$1" > "$R/claude.out"; printf '%s' "$2" > "$R/claude.out.2"; env ${3:-X=1} VR_JUDGE=claude bash -c "cd '$R' && SHOTS='$R/shots' CLAUDE_STUB_LOG='$R/claude.log' CLAUDE_STUB_OUT='$R/claude.out' PATH='$R/bin:'\$PATH ./vr.sh http://stub" >"$WORK/vr.out" 2>&1; echo $?; }
     json() { python3 -c "import json,sys; d=json.load(open('$R/$1')); $2"; }
     t_no_recheck()   { [ "$(second "$S0" "$S4")" = 0 ] && [ "$(calls)" = 1 ]; }
     t_recheck_raises() { [ "$(second "$F1" "$S4")" = 1 ] && [ "$(calls)" = 2 ] && json report.json "r=d[0]; assert r['severity']==4 and r['first_severity']==0 and 'rechecked' in r, r"; }
@@ -384,7 +406,7 @@ else
       png "$T" "$D/shots/desktop__shop__0.png" 1000 1000; png "$T" "$D/shots/desktop__orders__0.png" 1000 1000
       echo '[]' > "$D/claude.out"
     }
-    splitrun() { (cd "$D" && VR_DATA="$D" SHOTS="$D/shots" CLAUDE_STUB_LOG="$D/claude.log" CLAUDE_STUB_OUT="$D/claude.out" PATH="$T/bin:$PATH" "$T/vr.sh" "$@"); }
+    splitrun() { (cd "$D" && VR_JUDGE=claude VR_DATA="$D" SHOTS="$D/shots" CLAUDE_STUB_LOG="$D/claude.log" CLAUDE_STUB_OUT="$D/claude.out" PATH="$T/bin:$PATH" "$T/vr.sh" "$@"); }
     tool_listing() { (cd "$T" && ls -A | sort | tr '\n' ' '); }
     t_split_layout() {
       split_setup; local before; before="$(tool_listing)"
@@ -492,9 +514,15 @@ fi
 
 # ============================================================ JUDGE TIER
 if [ "$TIER" = judge ]; then
-  for t in node npm claude; do have "$t" || { echo "judge tier needs '$t' on the host"; exit 2; }; done
-  echo; echo "== judge: the real vr pipeline (claude -p) over labelled before/after pages =="
-  echo "   (set VR_MODEL to pin a model; CHROMIUM_PATH if Playwright has no browser: npx playwright install chromium)"
+  for t in node npm; do have "$t" || { echo "judge tier needs '$t' on the host"; exit 2; }; done
+  judge_tool="${VR_JUDGE:-opencode}"
+  if [ "$judge_tool" = claude ]; then
+    have claude || { echo "judge tier with VR_JUDGE=claude needs claude on the host"; exit 2; }
+  else
+    have opencode || [ -x "$HOME/.opencode/bin/opencode" ] || { echo "judge tier needs opencode (or VR_JUDGE=claude)"; exit 2; }
+  fi
+  echo; echo "== judge: the real vr pipeline ($judge_tool) over labelled before/after pages =="
+  echo "   (VR_JUDGE picks the tool, VR_MODEL pins the model; CHROMIUM_PATH if Playwright has no browser: npx playwright install chromium)"
   if "$VRT/judge/run.sh" "$WORK/judge"; then pass "judge catches broken pages without flagging fine ones"; else fail "judge calibration (see scores above)"; fi
   echo; echo "tier: judge   passed: $PASSES   failed: $FAILS"; [ "$FAILS" -eq 0 ] && exit 0 || exit 1
 fi

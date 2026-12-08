@@ -1,8 +1,9 @@
 # visual-regressions
 
 Visual regression testing for a website, before and after a deploy. It shoots every page you list at desktop, tablet and mobile
-sizes with Playwright, drops the screenshots that did not change by a pixel check, and has a model (`claude -p`) judge the rest against
-a rubric, scoring each change from 0 to 5. The run fails at severity 3 or above. Everything is written to a self-contained HTML report.
+sizes with Playwright, drops the screenshots that did not change by a pixel check, and has a model judge the rest against a rubric,
+scoring each change from 0 to 5. The judge runs on OpenCode by default (`opencode/kimi-k3.1-pro`) and can be switched to
+Claude Code with one variable. The run fails at severity 3 or above. Everything is written to a self-contained HTML report.
 
 ```bash
 npm install                      # once, in this folder: Playwright, pixelmatch, pngjs (and `npx playwright install chromium`)
@@ -12,8 +13,8 @@ export VR_DATA=~/projects/shop/vr   # where your project's pages.json, baseline/
 ./vr.sh --discover https://staging.example.com # list pages that are linked but not in pages.json
 ```
 
-Needs `node` (any recent LTS), `python3`, a Chromium for Playwright, and the `claude` CLI for the judge. It is meant to be run
-against local or staging with test data.
+Needs `node` (any recent LTS), `python3`, a Chromium for Playwright, and a judge CLI: `opencode` (default) or `claude`. It is
+meant to be run against local or staging with test data.
 
 Create a `pages.json` with your real paths. Every page is shot at three viewports by default:
 desktop 1440×900, tablet 768×1024 and mobile 390×844 (tablet and mobile emulate a touch device).
@@ -100,6 +101,12 @@ prints the paths that are not in `pages.json`, plus any broken links. It skips l
 `"discover": { "ignore": ["^/admin"] }` adds your own skip patterns. It changes nothing: copy over the ones that matter.
 Pages built from route parameters (`/invoices/123`) are found only if something links to them; list an example by hand.
 
+**The judge is a swappable tool, not a hardcoded CLI.** `VR_JUDGE` picks it — `opencode` by default, `claude` to go back — and
+`VR_MODEL` pins the model (`opencode/kimi-k3.1-pro` by default on OpenCode; Claude uses its own default unless you set one, e.g.
+`VR_MODEL=sonnet`). Both are restricted to **reading**: Claude runs with `--tools Read`, OpenCode runs on a private server with a
+config that denies every tool except read, so text inside a screenshot cannot make the judge execute anything. A normal run costs
+cents: one call per 6 changed pairs, plus one per re-check, and nothing at all on `--record` or when no page changed.
+
 How the judge is kept honest: it is shown 6 screenshot pairs per call (`VR_BATCH`) and must say in one sentence what each
 page shows (`seen`). Any file it skipped, did not describe, or passed while 5% or more of its pixels changed
 (`VR_RECHECK_DIFF_PCT`) is judged again on its own, and the second opinion can only raise a severity. At most 12 files are
@@ -146,7 +153,7 @@ If Playwright cannot find its Chromium (a corporate machine, or a different Play
 ```bash
 ./test.sh            # fast tier, seconds, no browser and no model (runs in CI)
 ./test.sh browser    # the scripts in a real headless Chromium against a local test site, ~90 s, no model (runs in CI)
-./test.sh judge      # the real judge over 27 labelled before/after pages; uses plan tokens, run it by hand
+./test.sh judge      # the real judge over 27 labelled before/after pages; a few cents on OpenCode, plan tokens on Claude
 ```
 
 `tests/judge/repeat.sh` repeats the judge calibration and keeps every reply, for comparing models or rubric changes.
